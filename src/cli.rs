@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(name = "pr-context-builder")]
-#[command(about = "Inspect a local git repo and build a structured PR review context briefing.")]
+#[command(
+    about = "Build a structured PR review context briefing from a local git repo or GitHub PR."
+)]
 pub struct Args {
     /// Path to the repository to inspect.
     #[arg(short, long, value_name = "PATH")]
@@ -13,6 +15,14 @@ pub struct Args {
     #[arg(value_name = "RANGE")]
     pub range: Option<String>,
 
+    /// GitHub PR reference: URL (`https://github.com/owner/repo/pull/123`) or spec (`owner/repo/123`).
+    #[arg(long, value_name = "REF")]
+    pub github_pr: Option<String>,
+
+    /// GitHub personal access token. Can also be set via GITHUB_TOKEN.
+    #[arg(long, env = "GITHUB_TOKEN")]
+    pub github_token: Option<String>,
+
     /// Produce the final LLM-powered PR Context Builder briefing instead of raw gathered context.
     #[arg(long)]
     pub briefing: bool,
@@ -21,13 +31,25 @@ pub struct Args {
     #[arg(long, env = "OPENAI_API_KEY")]
     pub api_key: Option<String>,
 
-    /// LLM model to use.
+    /// LLM model to use with the OpenAI-compatible backend.
     #[arg(long, default_value = "gpt-4o-mini")]
     pub model: String,
 
-    /// Base URL for the LLM API.
+    /// Base URL for the OpenAI-compatible LLM API.
     #[arg(long, env = "OPENAI_BASE_URL")]
     pub base_url: Option<String>,
+
+    /// Use a local Ollama server for LLM inference.
+    #[arg(long)]
+    pub ollama: bool,
+
+    /// Ollama server URL. Can also be set via OLLAMA_URL.
+    #[arg(long, env = "OLLAMA_URL")]
+    pub ollama_url: Option<String>,
+
+    /// Model name to use with Ollama.
+    #[arg(long, default_value = "llama3.1")]
+    pub ollama_model: String,
 
     /// Path to a JSON file containing PR metadata (title, description, author, linked issues).
     #[arg(long, value_name = "PATH")]

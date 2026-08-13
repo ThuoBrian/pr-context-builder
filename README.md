@@ -1,9 +1,19 @@
 # pr-context-builder
 
-A Rust CLI that inspects a local git repository and produces a structured PR review context briefing. It can operate in two modes:
+A Rust CLI that builds a structured PR review context briefing from either:
+
+- a local git repository (commit range or working tree), or
+- a GitHub pull request.
+
+It can operate in two modes:
 
 - **Gather-only mode** (default): extracts diff, changed files, commit history, file tree, and rule-based enrichment, then emits a JSON payload.
-- **Briefing mode** (`--briefing`): sends the gathered context to an OpenAI-compatible LLM and emits the full PR Context Builder JSON briefing.
+- **Briefing mode** (`--briefing`): sends the gathered context to an LLM and emits the full PR Context Builder JSON briefing.
+
+LLM backends supported:
+
+- **OpenAI-compatible** remote APIs (`--api-key`)
+- **Ollama** running locally (`--ollama`)
 
 ## Installation
 
@@ -15,16 +25,41 @@ The binary is written to `target/release/pr-context-builder`.
 
 ## Usage
 
-### Gather context from a commit range
+### Local git: gather context from a commit range
 
 ```bash
 pr-context-builder main..feature --repo /path/to/repo --pretty
 ```
 
-### Inspect working-tree changes
+### Local git: inspect working-tree changes
 
 ```bash
 pr-context-builder --repo /path/to/repo --pretty
+```
+
+### GitHub PR: gather context
+
+```bash
+pr-context-builder \
+  --github-pr https://github.com/owner/repo/pull/123 \
+  --github-token "$GITHUB_TOKEN" \
+  --pretty
+```
+
+You can also use a compact spec:
+
+```bash
+pr-context-builder --github-pr owner/repo/123 --pretty
+```
+
+Combining GitHub data with a local repo improves enrichment (file tree, dependency detection, per-file history):
+
+```bash
+pr-context-builder \
+  --github-pr owner/repo/123 \
+  --github-token "$GITHUB_TOKEN" \
+  --repo /path/to/local/repo \
+  --pretty
 ```
 
 ### Provide PR metadata inline
@@ -53,13 +88,32 @@ pr-context-builder main..feature \
 pr-context-builder main..feature --metadata pr-metadata.json
 ```
 
-### Generate the LLM briefing
+### Generate the LLM briefing with OpenAI
 
 ```bash
 pr-context-builder main..feature \
   --briefing \
   --api-key "$OPENAI_API_KEY" \
   --model gpt-4o-mini \
+  --pretty
+```
+
+### Generate the LLM briefing with local Ollama
+
+Make sure Ollama is running and the model is pulled, e.g.:
+
+```bash
+ollama pull llama3.1
+ollama serve
+```
+
+Then run:
+
+```bash
+pr-context-builder main..feature \
+  --briefing \
+  --ollama \
+  --ollama-model llama3.1 \
   --pretty
 ```
 
@@ -105,14 +159,16 @@ The tool emits the JSON object described in `prompts/pr_context_builder.txt`, co
 
 | Environment variable | CLI flag | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | `--api-key` | API key for LLM mode |
+| `OPENAI_API_KEY` | `--api-key` | API key for OpenAI-compatible LLM mode |
 | `OPENAI_BASE_URL` | `--base-url` | Base URL for an OpenAI-compatible endpoint |
+| `GITHUB_TOKEN` | `--github-token` | GitHub personal access token for private PRs and higher rate limits |
+| `OLLAMA_URL` | `--ollama-url` | Ollama server URL (default `http://localhost:11434`) |
 
 ## Development
 
 ```bash
 cargo test
-cargo clippy
+cargo clippy -- -D warnings
 cargo fmt
 ```
 

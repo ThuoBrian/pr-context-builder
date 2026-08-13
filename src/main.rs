@@ -6,7 +6,8 @@ use pr_context_builder::enrich::enrich;
 use pr_context_builder::git::{
     gather_context, gather_working_tree_context, open_repo, repo_context,
 };
-use pr_context_builder::llm::LlmClient;
+use pr_context_builder::github::{GitHubClient, PrRef, gather_from_github};
+use pr_context_builder::llm::{LlmBackend, OllamaClient, OpenAiClient};
 use std::io::{self, Read};
 use tracing::{info, warn};
 
@@ -19,6 +20,59 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     let metadata = build_metadata(&args).context("failed to build PR metadata")?;
+
+    let gathered = gather(&args, metadata).await?;
+    let enriched = enrich(&gathered);
+
+    if args.briefing {
+        let backend = build_llm_backend(&args).context("failed to configure LLM backend")?;
+        let prompt = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/prompts/pr_context_builder.txt"
+        ));
+
+        info!("Sending gathered context to LLM for briefing generation...");
+        let payload = AnalysisPayload {
+            gathered: gathered.clone(),
+            enriched: enriched.clone(),
+        };
+
+        let briefing = backend
+            .generate_briefing(prompt, payload)
+            .await
+            .context("LLM briefing generation failed")?;
+
+        print_json(&briefing, args.pretty)?;
+    } else {
+        let output = GatheredOutput { gathered, enriched };
+        print_json(&output, args.pretty)?;
+    }
+
+    Ok(())
+}
+
+/// Select the data source and build the gathered context.
+async fn gather(
+    args: &Args,
+    metadata: PrMetadata,
+) -> Result<pr_context_builder::context::GatheredContext> {
+    if let Some(pr_ref) = &args.github_pr {
+        let pr = PrRef::parse(pr_ref).context("failed to parse --github-pr")?;
+        let client = GitHubClient::new(args.github_token.clone());
+        let mut ctx = gather_from_github(
+            &client,
+            &pr,
+            args.repo.as_deref(),
+            args.max_history_per_file,
+            args.max_tree_depth,
+        )
+        .await
+        .context("failed to gather context from GitHub")?;
+
+        // Allow CLI metadata overrides.
+        merge_metadata(&mut ctx.metadata, metadata);
+        return Ok(ctx);
+    }
 
     let gathered = if args.stdin {
         let mut raw_diff = String::new();
@@ -61,37 +115,26 @@ async fn main() -> Result<()> {
         .context("failed to gather working-tree context")?
     };
 
-    let enriched = enrich(&gathered);
+    Ok(gathered)
+}
 
-    if args.briefing {
-        let api_key = args
-            .api_key
-            .ok_or_else(|| anyhow::anyhow!("--api-key is required in briefing mode"))?;
-
-        let prompt = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/prompts/pr_context_builder.txt"
-        ));
-        let client = LlmClient::new(api_key, args.base_url, args.model);
-
-        info!("Sending gathered context to LLM for briefing generation...");
-        let payload = AnalysisPayload {
-            gathered: gathered.clone(),
-            enriched: enriched.clone(),
-        };
-
-        let briefing = client
-            .generate_briefing(prompt, payload)
-            .await
-            .context("LLM briefing generation failed")?;
-
-        print_json(&briefing, args.pretty)?;
-    } else {
-        let output = GatheredOutput { gathered, enriched };
-        print_json(&output, args.pretty)?;
+fn build_llm_backend(args: &Args) -> Result<Box<dyn LlmBackend>> {
+    if args.ollama {
+        return Ok(Box::new(OllamaClient::new(
+            args.ollama_url.clone(),
+            args.ollama_model.clone(),
+        )));
     }
 
-    Ok(())
+    if let Some(api_key) = args.api_key.clone() {
+        return Ok(Box::new(OpenAiClient::new(
+            api_key,
+            args.base_url.clone(),
+            args.model.clone(),
+        )));
+    }
+
+    bail!("--briefing requires an LLM backend: pass --ollama or --api-key")
 }
 
 fn build_metadata(args: &Args) -> Result<PrMetadata> {
@@ -124,6 +167,27 @@ fn build_metadata(args: &Args) -> Result<PrMetadata> {
     }
 
     Ok(metadata)
+}
+
+fn merge_metadata(target: &mut PrMetadata, overrides: PrMetadata) {
+    if overrides.title.is_some() {
+        target.title = overrides.title;
+    }
+    if overrides.description.is_some() {
+        target.description = overrides.description;
+    }
+    if overrides.author.is_some() {
+        target.author = overrides.author;
+    }
+    if overrides.source_branch.is_some() {
+        target.source_branch = overrides.source_branch;
+    }
+    if overrides.target_branch.is_some() {
+        target.target_branch = overrides.target_branch;
+    }
+    if !overrides.linked_issues.is_empty() {
+        target.linked_issues = overrides.linked_issues;
+    }
 }
 
 fn print_json<T: serde::Serialize>(value: &T, pretty: bool) -> Result<()> {
