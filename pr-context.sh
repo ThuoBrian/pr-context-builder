@@ -5,18 +5,24 @@ set -euo pipefail
 #
 # Reads all prompts from /dev/tty so that stdin remains available for
 # piped diffs when using the "stdin" data source.
+# All status / UI messages go to stderr so stdout is pure JSON.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve the script's real directory, even if invoked via a symlink.
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SCRIPT_SOURCE" ]]; do
+    SCRIPT_SOURCE="$(readlink "$SCRIPT_SOURCE")"
+done
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
 BINARY="${SCRIPT_DIR}/target/release/pr-context-builder"
 
 if [[ ! -x "$BINARY" ]]; then
-    echo "⚠️  Release binary not found at ${BINARY}"
-    echo "Building now with cargo..."
+    echo "⚠️  Release binary not found at ${BINARY}" >&2
+    echo "Building now with cargo..." >&2
     (cd "$SCRIPT_DIR" && cargo build --release)
 fi
 
 if [[ ! -x "$BINARY" ]]; then
-    echo "❌ Failed to build or locate ${BINARY}"
+    echo "❌ Failed to build or locate ${BINARY}" >&2
     exit 1
 fi
 
@@ -33,44 +39,47 @@ prompt() {
     fi
 }
 
-echo ""
-echo "🧠 PR Context Builder"
-echo "====================="
-echo ""
+echo "" >&2
+echo "🧠 PR Context Builder" >&2
+echo "=====================" >&2
+echo "" >&2
 
 # --- Choose data source ---
-echo "Choose a data source:"
-echo "  1) GitHub PR"
-echo "  2) Local git commit range"
-echo "  3) Local working-tree changes"
-echo "  4) Diff from stdin"
+echo "Choose a data source:" >&2
+echo "  1) GitHub PR" >&2
+echo "  2) Local git commit range" >&2
+echo "  3) Local working-tree changes" >&2
+echo "  4) Diff from stdin" >&2
 SOURCE=""
 prompt SOURCE "Selection [1-4]: "
+SOURCE="$(printf '%s' "$SOURCE" | xargs)"
 
 ARGS=()
+ENV_EXPORTS=()
 
 if [[ "$SOURCE" == "1" ]]; then
     PR_REF=""
     prompt PR_REF "GitHub PR URL or owner/repo/number: "
+    PR_REF="$(printf '%s' "$PR_REF" | xargs)"
     if [[ -z "$PR_REF" ]]; then
-        echo "❌ PR reference is required"
+        echo "❌ PR reference is required" >&2
         exit 1
     fi
     ARGS+=("--github-pr" "$PR_REF")
 
     if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-        echo "✅ Using GITHUB_TOKEN from environment"
-        ARGS+=("--github-token" "$GITHUB_TOKEN")
+        echo "✅ Using GITHUB_TOKEN from environment" >&2
     else
         TOKEN=""
         prompt TOKEN "GitHub token (optional, press Enter to skip): "
         if [[ -n "$TOKEN" ]]; then
-            ARGS+=("--github-token" "$TOKEN")
+            ENV_EXPORTS+=("GITHUB_TOKEN=$TOKEN")
         fi
     fi
 
     REPO=""
     prompt REPO "Local repo path for enrichment (optional): "
+    REPO="$(printf '%s' "$REPO" | xargs)"
     if [[ -n "$REPO" ]]; then
         ARGS+=("--repo" "$REPO")
     fi
@@ -78,14 +87,16 @@ if [[ "$SOURCE" == "1" ]]; then
 elif [[ "$SOURCE" == "2" ]]; then
     RANGE=""
     prompt RANGE "Commit range (e.g. main..feature): "
+    RANGE="$(printf '%s' "$RANGE" | xargs)"
     if [[ -z "$RANGE" ]]; then
-        echo "❌ Commit range is required"
+        echo "❌ Commit range is required" >&2
         exit 1
     fi
     ARGS+=("$RANGE")
 
     REPO=""
     prompt REPO "Repo path (optional, defaults to current dir): "
+    REPO="$(printf '%s' "$REPO" | xargs)"
     if [[ -n "$REPO" ]]; then
         ARGS+=("--repo" "$REPO")
     fi
@@ -93,23 +104,24 @@ elif [[ "$SOURCE" == "2" ]]; then
 elif [[ "$SOURCE" == "3" ]]; then
     REPO=""
     prompt REPO "Repo path (optional, defaults to current dir): "
+    REPO="$(printf '%s' "$REPO" | xargs)"
     if [[ -n "$REPO" ]]; then
         ARGS+=("--repo" "$REPO")
     fi
 
 elif [[ "$SOURCE" == "4" ]]; then
     ARGS+=("--stdin")
-    echo "Paste the diff below and press Ctrl-D when done."
-    echo "(Or pipe a diff into this script.)"
-    echo ""
+    echo "Paste the diff below and press Ctrl-D when done." >&2
+    echo "(Or pipe a diff into this script.)" >&2
+    echo "" >&2
 
 else
-    echo "❌ Invalid selection"
+    echo "❌ Invalid selection" >&2
     exit 1
 fi
 
 # --- Optional metadata ---
-echo ""
+echo "" >&2
 TITLE=""
 prompt TITLE "PR title (optional): "
 if [[ -n "$TITLE" ]]; then
@@ -124,32 +136,37 @@ fi
 
 DESC_FILE=""
 prompt DESC_FILE "PR description file path (optional): "
-if [[ -n "$DESC_FILE" && -f "$DESC_FILE" ]]; then
-    ARGS+=("--description" "$(cat "$DESC_FILE")")
+DESC_FILE="$(printf '%s' "$DESC_FILE" | xargs)"
+if [[ -n "$DESC_FILE" ]]; then
+    if [[ -f "$DESC_FILE" ]]; then
+        ARGS+=("--description" "$(cat "$DESC_FILE")")
+    else
+        echo "⚠️  Description file not found: ${DESC_FILE}" >&2
+    fi
 fi
 
 # --- LLM mode ---
-echo ""
+echo "" >&2
 BRIEFING=""
 prompt BRIEFING "Generate LLM briefing? [y/N]: "
 if [[ "$BRIEFING" =~ ^[Yy]$ ]]; then
     ARGS+=("--briefing")
 
-    echo "Choose LLM backend:"
-    echo "  1) OpenAI-compatible (requires API key)"
-    echo "  2) Local Ollama"
+    echo "Choose LLM backend:" >&2
+    echo "  1) OpenAI-compatible (requires API key)" >&2
+    echo "  2) Local Ollama" >&2
     LLM=""
     prompt LLM "Selection [1-2]: "
+    LLM="$(printf '%s' "$LLM" | xargs)"
 
     if [[ "$LLM" == "1" ]]; then
         if [[ -n "${OPENAI_API_KEY:-}" ]]; then
-            echo "✅ Using OPENAI_API_KEY from environment"
-            ARGS+=("--api-key" "$OPENAI_API_KEY")
+            echo "✅ Using OPENAI_API_KEY from environment" >&2
         else
             API_KEY=""
             prompt API_KEY "OpenAI API key: " secret
             if [[ -n "$API_KEY" ]]; then
-                ARGS+=("--api-key" "$API_KEY")
+                ENV_EXPORTS+=("OPENAI_API_KEY=$API_KEY")
             fi
         fi
 
@@ -174,25 +191,31 @@ if [[ "$BRIEFING" =~ ^[Yy]$ ]]; then
             ARGS+=("--ollama-model" "$OLLAMA_MODEL")
         fi
     else
-        echo "❌ Invalid LLM backend"
+        echo "❌ Invalid LLM backend" >&2
         exit 1
     fi
 fi
 
 # --- Output options ---
-echo ""
+echo "" >&2
 PRETTY=""
 prompt PRETTY "Pretty-print JSON output? [Y/n]: "
-if [[ ! "$PRETTY" =~ ^[Nn]$ ]]; then
+PRETTY_LOWER="$(printf '%s' "$PRETTY" | tr '[:upper:]' '[:lower:]' | xargs)"
+if [[ -z "$PRETTY_LOWER" || "$PRETTY_LOWER" == "y" || "$PRETTY_LOWER" == "yes" ]]; then
     ARGS+=("--pretty")
 fi
 
 # --- Run ---
-echo ""
-echo "▶ Running: $BINARY ${ARGS[*]}"
-echo ""
+echo "" >&2
+echo "▶ Running pr-context-builder..." >&2
+echo "" >&2
 
-"$BINARY" "${ARGS[@]}"
+if [[ ${#ENV_EXPORTS[@]} -gt 0 ]]; then
+    # Export secrets into the child process environment only; do not log them.
+    env "${ENV_EXPORTS[@]}" "$BINARY" "${ARGS[@]}"
+else
+    "$BINARY" "${ARGS[@]}"
+fi
 
-echo ""
-echo "✅ Done"
+echo "" >&2
+echo "✅ Done" >&2
