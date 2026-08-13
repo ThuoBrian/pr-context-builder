@@ -17,6 +17,14 @@ impl PrRef {
     pub fn parse(input: &str) -> Result<Self> {
         let trimmed = input.trim();
 
+        // Detect the common mistake of pasting the "create PR" page URL.
+        if trimmed.contains("/pull/new/") {
+            return Err(anyhow!(
+                "{:?} is a 'create pull request' page, not an existing PR. Open it in a browser, create the PR, then use the resulting URL like https://github.com/owner/repo/pull/123",
+                input
+            ));
+        }
+
         // URL form.
         if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
             let rest = rest.trim_start_matches("github.com/");
@@ -24,9 +32,12 @@ impl PrRef {
             if parts.len() >= 4 && parts[2].eq_ignore_ascii_case("pull") {
                 let owner = parts[0].to_string();
                 let repo = parts[1].to_string();
-                let number = parts[3]
-                    .parse::<u64>()
-                    .with_context(|| format!("invalid PR number in URL {:?}", input))?;
+                let number = parts[3].parse::<u64>().with_context(|| {
+                    format!(
+                        "invalid PR number in URL {:?}; expected a number like 123",
+                        input
+                    )
+                })?;
                 return Ok(Self {
                     owner,
                     repo,
