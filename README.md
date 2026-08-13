@@ -23,6 +23,22 @@ cargo build --release
 
 The binary is written to `target/release/pr-context-builder`.
 
+## Interactive wrapper script
+
+`pr-context.sh` provides a friendly terminal UI that prompts you through data source selection, optional metadata, and LLM backend choice. It reads prompts from the terminal so stdin remains free for piped diffs.
+
+```bash
+./pr-context.sh
+```
+
+Example with a piped diff:
+
+```bash
+git diff main..feature | ./pr-context.sh
+```
+
+The script auto-builds the release binary if needed.
+
 ## Usage
 
 ### Local git: gather context from a commit range
