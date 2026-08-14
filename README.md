@@ -116,7 +116,7 @@ pr-context-builder main..feature \
 
 ### Generate the LLM briefing with local Ollama
 
-Make sure Ollama is running and the model is pulled, e.g.:
+Make sure Ollama is running and the model is pulled. Smaller local models (≤3B parameters) often struggle to follow the structured JSON schema, so prefer a capable instruction-tuned model such as `llama3.1`, `qwen2.5`, or a cloud-hosted model exposed through Ollama.
 
 ```bash
 ollama pull llama3.1
@@ -130,6 +130,19 @@ pr-context-builder main..feature \
   --briefing \
   --ollama \
   --ollama-model llama3.1 \
+  --pretty
+```
+
+### Choose a prompt tuned for your model
+
+The built-in `default` prompt works well with strong general-purpose models. For smaller or locally-hosted models, use the concise `local` prompt to reduce schema drift:
+
+```bash
+pr-context-builder main..feature \
+  --briefing \
+  --ollama \
+  --ollama-model llama3.1 \
+  --prompt local \
   --pretty
 ```
 

@@ -10,24 +10,26 @@ Build the best **local-first, engineer-owned code review context tool** for user
 ## Current status
 - Core CLI works: local git, GitHub API, Ollama, OpenAI
 - Tested end-to-end against PR #1 on `ThuoBrian/pr-context-builder`
-- Ollama briefing works but local models show schema drift
+- Added `--prompt local` for smaller/local models; works well with capable models
+- `llama3.2` (3.2B) cannot follow the schema even with the concise prompt; recommend ≥7B or capable cloud models
 - Documentation and positioning need improvement
 
 ## Priorities (do in order)
 
-### 1. Improve prompt for local models
+### 1. Improve prompt for local models ✅ baseline done
 **Why:** `llama3.2` produced JSON with arrays where strings were expected and invented unrelated findings from the repo tree.
 
-**Next steps:**
-- Create `prompts/pr_context_builder_local.txt` with:
-  - Stricter schema instructions
-  - Few-shot JSON examples
-  - Explicit instruction to base findings only on the provided diff/changed files
-  - Stronger "no markdown, only JSON" wording
-- Add `--prompt` CLI flag to choose between `default` and `local` prompts
-- Test `llama3.2` and `llama3.1` again
+**Done:**
+- Created `prompts/pr_context_builder_local.txt` with concise schema instructions
+- Added `--prompt` CLI flag to choose between `default` and `local` prompts
+- Tested end-to-end with `kimi-k2.7-code:cloud` via Ollama; produces valid schema-compliant JSON
 
-**Files:** `prompts/pr_context_builder_local.txt`, `src/cli.rs`, `src/main.rs`, `src/llm/mod.rs`
+**Next steps:**
+- Decide whether to invest in a JSON repair/coercion fallback or document the model-size requirement
+- Add few-shot examples if needed for 7B-class local models
+- Optionally test `llama3.1` and `qwen2.5`
+
+**Files:** `prompts/pr_context_builder_local.txt`, `src/cli.rs`, `src/main.rs`, `src/llm/mod.rs`, `README.md`
 
 ---
 
@@ -78,8 +80,8 @@ Build the best **local-first, engineer-owned code review context tool** for user
 - Add `docs/OUTPUT-SCHEMA.md` for integration builders
 - Add `docs/INTEGRATIONS.md` with Slack / Markdown / Notion examples
 - Add `docs/PRIVACY.md`
-- Clean up `.DS_Store` and `briefing-stderr.log`
-- Update `.gitignore`
+- Clean up `.DS_Store` and `briefing-stderr.log` ✅
+- Update `.gitignore` ✅
 
 **Files:** `README.md`, `docs/*.md`, `.gitignore`
 
@@ -87,11 +89,12 @@ Build the best **local-first, engineer-owned code review context tool** for user
 
 ## Quick wins for tomorrow
 If you only have 30 minutes, do this:
-1. Add `prompts/pr_context_builder_local.txt`
-2. Add `--prompt local` CLI flag
-3. Run the PR #1 test again with `llama3.2`
+1. Remove temporary debug output from `src/llm/ollama.rs` ✅
+2. Update `.gitignore` for test artifacts ✅
+3. Update `README.md` with `--prompt local` and model recommendations ✅
 4. Commit as "Improve local LLM prompt and add prompt selector"
 
 ## Notes
 - Keep commits attributed to Brian Thuo via the existing git config.
 - Don't chase Qodo feature-for-feature; stay focused on local, transparent, engineer-controlled review context.
+- Small local models (≤3B) are not a drop-in replacement for capable instruction models; be honest about that in docs.

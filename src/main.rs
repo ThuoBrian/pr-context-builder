@@ -26,10 +26,7 @@ async fn main() -> Result<()> {
 
     if args.briefing {
         let backend = build_llm_backend(&args).context("failed to configure LLM backend")?;
-        let prompt = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/prompts/pr_context_builder.txt"
-        ));
+        let prompt = load_prompt(&args.prompt)?;
 
         info!("Sending gathered context to LLM for briefing generation...");
         let payload = AnalysisPayload {
@@ -135,6 +132,23 @@ fn build_llm_backend(args: &Args) -> Result<Box<dyn LlmBackend>> {
     }
 
     bail!("--briefing requires an LLM backend: pass --ollama or --api-key")
+}
+
+fn load_prompt(prompt_style: &str) -> Result<&'static str> {
+    match prompt_style {
+        "default" => Ok(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/prompts/pr_context_builder.txt"
+        ))),
+        "local" => Ok(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/prompts/pr_context_builder_local.txt"
+        ))),
+        other => bail!(
+            "unknown prompt style {:?}; expected 'default' or 'local'",
+            other
+        ),
+    }
 }
 
 fn build_metadata(args: &Args) -> Result<PrMetadata> {

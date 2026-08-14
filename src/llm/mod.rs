@@ -29,7 +29,7 @@ pub(crate) fn parse_briefing_json(content: &str) -> Result<Briefing> {
 /// Build the user prompt text sent to all backends.
 pub(crate) fn build_user_prompt(payload: &AnalysisPayload) -> Result<String> {
     Ok(format!(
-        "Analyze the following PR context and produce a JSON briefing exactly matching the requested schema.\n\n{}\n\nDo not include markdown formatting; output only valid JSON.",
+        "Analyze the following PR context and produce the JSON briefing described in the system prompt.\n\n{}\n\nDo not repeat or echo the input context. Return only the requested JSON briefing. Do not include markdown formatting.",
         serde_json::to_string_pretty(payload).context("failed to serialize payload")?
     ))
 }

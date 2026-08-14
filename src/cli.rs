@@ -27,6 +27,11 @@ pub struct Args {
     #[arg(long)]
     pub briefing: bool,
 
+    /// Prompt style to use for the LLM briefing. Choices: default, local.
+    /// 'local' is optimized for smaller local models like llama3.1/llama3.2.
+    #[arg(long, default_value = "default", value_parser = ["default", "local"])]
+    pub prompt: String,
+
     /// OpenAI-compatible API key. Can also be set via OPENAI_API_KEY.
     #[arg(long, env = "OPENAI_API_KEY")]
     pub api_key: Option<String>,
