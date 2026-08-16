@@ -39,6 +39,29 @@ git diff main..feature | ./pr-context.sh
 
 The script auto-builds the release binary if needed.
 
+### Windows (PowerShell)
+
+`pr-context.ps1` provides the same interactive flow natively for Windows PowerShell (no Git Bash/WSL required):
+
+```powershell
+.\pr-context.ps1
+```
+
+Example with a piped diff:
+
+```powershell
+git diff main..feature | .\pr-context.ps1
+```
+
+Notes:
+- Secrets (API key, GitHub token) are passed only to the child process's environment, never set in your PowerShell session's `$env:`.
+- If you downloaded rather than cloned this file, Windows may block it as coming from the internet: run `Unblock-File .\pr-context.ps1` first. If your execution policy blocks unsigned scripts, run it with `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -File .\pr-context.ps1`.
+- **A native Windows build requires a C/C++ toolchain**, since the `git2` dependency compiles libgit2 from source. If `cargo build --release` fails with a `link.exe`-related error, install either:
+  - [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload (for the default `x86_64-pc-windows-msvc` target), or
+  - mingw-w64 plus `rustup default stable-x86_64-pc-windows-gnu` (for the GNU target).
+
+  Without either, you can still build and use the tool inside WSL (`wsl --install`, then `cargo build --release` there) — but a WSL build produces a Linux binary that only runs from within WSL, not from `pr-context.ps1` or `pr-context.sh` run natively on Windows.
+
 ## Usage
 
 ### Local git: gather context from a commit range

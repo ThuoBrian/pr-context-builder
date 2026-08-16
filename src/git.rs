@@ -1,6 +1,6 @@
 use crate::context::{ChangedFile, CommitInfo, GatheredContext, PrMetadata, RepoContext};
 use anyhow::{Context, Result, anyhow};
-use git2::{DiffOptions, Repository, StatusOptions};
+use git2::{DiffOptions, Repository};
 use std::path::Path;
 
 /// Open a repository at the given path, or the current directory if None.
@@ -50,18 +50,8 @@ pub fn current_branch(repo: &Repository) -> Option<String> {
         .and_then(|head| head.shorthand().map(|s| s.to_string()))
 }
 
-/// Produce a unified diff between two commits.
-pub fn diff_commits(repo: &Repository, base: &git2::Commit, head: &git2::Commit) -> Result<String> {
-    let base_tree = base.tree().context("failed to read base tree")?;
-    let head_tree = head.tree().context("failed to read head tree")?;
-
-    let mut opts = DiffOptions::new();
-    opts.patience(true);
-
-    let diff = repo
-        .diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut opts))
-        .context("failed to diff trees")?;
-
+/// Render a `git2::Diff` as unified patch text.
+fn print_patch(diff: &git2::Diff) -> Result<String> {
     let mut patch = Vec::new();
     diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
         use git2::DiffLineType;
@@ -82,27 +72,49 @@ pub fn diff_commits(repo: &Repository, base: &git2::Commit, head: &git2::Commit)
     String::from_utf8(patch).context("diff is not valid UTF-8")
 }
 
-/// Collect changed files with stats between two commits.
-pub fn changed_files(
-    repo: &Repository,
-    base: &git2::Commit,
-    head: &git2::Commit,
-) -> Result<Vec<ChangedFile>> {
+/// Produce a unified diff between two commits.
+pub fn diff_commits(repo: &Repository, base: &git2::Commit, head: &git2::Commit) -> Result<String> {
     let base_tree = base.tree().context("failed to read base tree")?;
     let head_tree = head.tree().context("failed to read head tree")?;
 
     let mut opts = DiffOptions::new();
+    opts.patience(true);
+
     let diff = repo
         .diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut opts))
         .context("failed to diff trees")?;
 
-    struct FileAccumulator {
-        path: String,
-        kind: String,
-        additions: std::cell::Cell<usize>,
-        deletions: std::cell::Cell<usize>,
-    }
+    print_patch(&diff)
+}
 
+struct FileAccumulator {
+    path: String,
+    kind: String,
+    additions: std::cell::Cell<usize>,
+    deletions: std::cell::Cell<usize>,
+}
+
+/// Map a delta status to our `change_kind` string. `untracked_kind` controls how
+/// new-but-unstaged files are labeled: tree-to-tree diffs (committed history) call
+/// them "untracked" (they shouldn't normally appear there), while tree-to-workdir
+/// diffs call them "added", matching the external contract used by callers.
+fn delta_kind(status: git2::Delta, untracked_kind: &str) -> String {
+    match status {
+        git2::Delta::Added => "added",
+        git2::Delta::Deleted => "deleted",
+        git2::Delta::Modified => "modified",
+        git2::Delta::Renamed => "renamed",
+        git2::Delta::Copied => "copied",
+        git2::Delta::Ignored => "ignored",
+        git2::Delta::Untracked => untracked_kind,
+        git2::Delta::Typechange => "typechange",
+        _ => "other",
+    }
+    .to_string()
+}
+
+/// Collect changed files with additions/deletions stats from a `git2::Diff`.
+fn diff_to_changed_files(diff: &git2::Diff, untracked_kind: &str) -> Result<Vec<ChangedFile>> {
     let files: std::cell::RefCell<Vec<FileAccumulator>> = std::cell::RefCell::new(Vec::new());
 
     diff.foreach(
@@ -115,18 +127,7 @@ pub fn changed_files(
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
 
-            let kind = match delta.status() {
-                git2::Delta::Added => "added",
-                git2::Delta::Deleted => "deleted",
-                git2::Delta::Modified => "modified",
-                git2::Delta::Renamed => "renamed",
-                git2::Delta::Copied => "copied",
-                git2::Delta::Ignored => "ignored",
-                git2::Delta::Untracked => "untracked",
-                git2::Delta::Typechange => "typechange",
-                _ => "other",
-            }
-            .to_string();
+            let kind = delta_kind(delta.status(), untracked_kind);
 
             files.borrow_mut().push(FileAccumulator {
                 path,
@@ -169,6 +170,23 @@ pub fn changed_files(
         .collect())
 }
 
+/// Collect changed files with stats between two commits.
+pub fn changed_files(
+    repo: &Repository,
+    base: &git2::Commit,
+    head: &git2::Commit,
+) -> Result<Vec<ChangedFile>> {
+    let base_tree = base.tree().context("failed to read base tree")?;
+    let head_tree = head.tree().context("failed to read head tree")?;
+
+    let mut opts = DiffOptions::new();
+    let diff = repo
+        .diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut opts))
+        .context("failed to diff trees")?;
+
+    diff_to_changed_files(&diff, "untracked")
+}
+
 /// Recent commits for the whole range, newest first, capped at `limit`.
 pub fn recent_commits(
     repo: &Repository,
@@ -181,6 +199,33 @@ pub fn recent_commits(
         .context("failed to push head to revwalk")?;
     walk.hide(base.id())
         .context("failed to hide base from revwalk")?;
+
+    let mut commits = Vec::new();
+    for oid in walk {
+        let oid = oid.context("revwalk error")?;
+        let commit = repo.find_commit(oid).context("failed to read commit")?;
+        commits.push(commit_info(&commit));
+        if commits.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(commits)
+}
+
+/// Most recent commits reachable from `head`, newest first, capped at `limit`.
+/// Unlike `recent_commits`, this has no lower bound — it is the equivalent of
+/// `git log -n limit` rather than a range diff, so it never hides `head` itself.
+pub fn recent_commits_from_head(
+    repo: &Repository,
+    head: &git2::Commit,
+    limit: usize,
+) -> Result<Vec<CommitInfo>> {
+    let mut walk = repo.revwalk().context("failed to create revwalk")?;
+    walk.push(head.id())
+        .context("failed to push head to revwalk")?;
+    walk.set_sorting(git2::Sort::TIME)
+        .context("failed to set revwalk sorting")?;
 
     let mut commits = Vec::new();
     for oid in walk {
@@ -389,6 +434,10 @@ pub fn gather_context(
 }
 
 /// Gather context from working-tree changes relative to HEAD.
+///
+/// Diffs HEAD's tree against the working directory (through the index, so both
+/// staged and unstaged changes are reflected) to produce a real unified patch with
+/// accurate per-file additions/deletions, rather than dumping whole file contents.
 pub fn gather_working_tree_context(
     repo_path: Option<&Path>,
     metadata: PrMetadata,
@@ -400,53 +449,26 @@ pub fn gather_working_tree_context(
     let head = repo.head()?.peel_to_commit()?;
     let head_tree = head.tree()?;
 
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true);
-    let statuses = repo.statuses(Some(&mut opts))?;
+    let mut opts = DiffOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true)
+        .patience(true);
 
-    let mut changed_files = Vec::new();
-    let mut raw_diff = String::new();
+    let diff = repo
+        .diff_tree_to_workdir_with_index(Some(&head_tree), Some(&mut opts))
+        .context("failed to diff working tree against HEAD")?;
 
-    for entry in statuses.iter() {
-        let path = entry.path().unwrap_or("").to_string();
-        let kind = match entry.status() {
-            s if s.contains(git2::Status::INDEX_NEW) || s.contains(git2::Status::WT_NEW) => "added",
-            s if s.contains(git2::Status::INDEX_DELETED)
-                || s.contains(git2::Status::WT_DELETED) =>
-            {
-                "deleted"
-            }
-            s if s.contains(git2::Status::INDEX_RENAMED)
-                || s.contains(git2::Status::WT_RENAMED) =>
-            {
-                "renamed"
-            }
-            _ => "modified",
-        }
-        .to_string();
-
-        changed_files.push(ChangedFile {
-            path: path.clone(),
-            change_kind: kind,
-            additions: 0,
-            deletions: 0,
-            patch: None,
-            recent_commits: Vec::new(),
-        });
-
-        // Best-effort diff for working-tree files.
-        if let Ok(blob) = repo.find_blob_by_path(&head_tree, &path)
-            && let Ok(content) = std::str::from_utf8(blob.content())
-        {
-            raw_diff.push_str(&format!("--- a/{}\n+++ b/{}\n{}", path, path, content));
-        }
-    }
+    // New/untracked files are reported as "added" to match this function's
+    // previous external contract (derived from git2::Status::INDEX_NEW/WT_NEW).
+    let mut changed_files = diff_to_changed_files(&diff, "added")?;
+    let raw_diff = print_patch(&diff)?;
 
     for file in &mut changed_files {
         file.recent_commits = file_history(&repo, &file.path, max_history_per_file)?;
     }
 
-    let recent_commits = recent_commits(&repo, &head, &head, max_commits)?;
+    let recent_commits = recent_commits_from_head(&repo, &head, max_commits)?;
     let repo_ctx = repo_context(&repo, max_tree_depth)?;
 
     Ok(GatheredContext {
@@ -456,19 +478,4 @@ pub fn gather_working_tree_context(
         raw_diff,
         recent_commits,
     })
-}
-
-/// Helper to locate a blob by path in a tree.
-trait RepoExt {
-    fn find_blob_by_path(&self, tree: &git2::Tree, path: &str) -> Result<git2::Blob<'_>>;
-}
-
-impl RepoExt for Repository {
-    fn find_blob_by_path(&self, tree: &git2::Tree, path: &str) -> Result<git2::Blob<'_>> {
-        let entry = tree
-            .get_path(Path::new(path))
-            .context("path not found in tree")?;
-        let obj = entry.to_object(self).context("failed to read tree entry")?;
-        obj.as_blob().cloned().context("entry is not a blob")
-    }
 }

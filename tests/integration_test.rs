@@ -1,5 +1,7 @@
 use anyhow::Result;
-use pr_context_builder::{PrMetadata, enrich, gather_context, repo_context};
+use pr_context_builder::{
+    PrMetadata, enrich, gather_context, gather_working_tree_context, repo_context,
+};
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -193,4 +195,129 @@ fn test_enrich_flags_untested_files() {
             .sensitive_keywords_found
             .contains(&"payment data".to_string())
     );
+}
+
+#[test]
+fn test_working_tree_recent_commits_not_empty() -> Result<()> {
+    let (_tmp, repo) = init_repo()?;
+
+    commit_file(&repo, "src/main.rs", "fn main() {}", "initial")?;
+    commit_file(&repo, "src/lib.rs", "pub fn add() {}", "add lib")?;
+
+    let ctx = gather_working_tree_context(
+        Some(repo.workdir().unwrap()),
+        PrMetadata::default(),
+        10,
+        50,
+        5,
+    )?;
+
+    // Regression test for a bug where recent_commits was always empty in
+    // working-tree mode because the underlying revwalk hid HEAD from itself.
+    assert!(!ctx.recent_commits.is_empty());
+    assert_eq!(ctx.recent_commits.len(), 2);
+    let head_sha = repo.head()?.peel_to_commit()?.id().to_string();
+    assert_eq!(ctx.recent_commits[0].sha, head_sha);
+
+    Ok(())
+}
+
+#[test]
+fn test_working_tree_modified_file_produces_real_diff() -> Result<()> {
+    let (_tmp, repo) = init_repo()?;
+    commit_file(
+        &repo,
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+        "initial",
+    )?;
+
+    // Uncommitted modification to a tracked file.
+    let workdir = repo.workdir().unwrap();
+    fs::write(
+        workdir.join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n",
+    )?;
+
+    let ctx = gather_working_tree_context(
+        Some(repo.workdir().unwrap()),
+        PrMetadata::default(),
+        10,
+        50,
+        5,
+    )?;
+
+    // Regression test for a bug where the "diff" was just the whole new file
+    // content with fake `--- a/`/`+++ b/` headers, instead of a real unified
+    // diff with hunks and +/- line prefixes.
+    assert!(ctx.raw_diff.contains("@@"));
+    assert!(ctx.raw_diff.contains("+    a - b"));
+    assert!(ctx.raw_diff.contains("-    a + b"));
+
+    let file = ctx
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .expect("src/lib.rs should be reported as changed");
+    assert_eq!(file.change_kind, "modified");
+    assert!(file.additions > 0);
+    assert!(file.deletions > 0);
+
+    Ok(())
+}
+
+#[test]
+fn test_working_tree_untracked_file_shows_as_added() -> Result<()> {
+    let (_tmp, repo) = init_repo()?;
+    commit_file(&repo, "README.md", "# Demo\n", "initial")?;
+
+    let workdir = repo.workdir().unwrap();
+    fs::create_dir_all(workdir.join("src"))?;
+    fs::write(workdir.join("src/new_module.rs"), "pub fn hi() {}\n")?;
+
+    let ctx = gather_working_tree_context(
+        Some(repo.workdir().unwrap()),
+        PrMetadata::default(),
+        10,
+        50,
+        5,
+    )?;
+
+    let file = ctx
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/new_module.rs")
+        .expect("new untracked file should be reported as changed");
+    assert_eq!(file.change_kind, "added");
+    assert!(ctx.raw_diff.contains("+pub fn hi() {}"));
+
+    Ok(())
+}
+
+#[test]
+fn test_working_tree_deleted_file_shows_as_deleted() -> Result<()> {
+    let (_tmp, repo) = init_repo()?;
+    commit_file(&repo, "src/old.rs", "pub fn old() {}\n", "initial")?;
+
+    let workdir = repo.workdir().unwrap();
+    fs::remove_file(workdir.join("src/old.rs"))?;
+
+    let ctx = gather_working_tree_context(
+        Some(repo.workdir().unwrap()),
+        PrMetadata::default(),
+        10,
+        50,
+        5,
+    )?;
+
+    let file = ctx
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/old.rs")
+        .expect("removed file should be reported as changed");
+    assert_eq!(file.change_kind, "deleted");
+    assert!(file.deletions > 0);
+    assert!(ctx.raw_diff.contains("-pub fn old() {}"));
+
+    Ok(())
 }
