@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A Rust CLI that inspects local git repositories and produces structured PR review context briefings."
 license = "MIT"
-repository = "https://github.com/example/pr-context-builder"
+repository = "https://github.com/ThuoBrian/pr-context-builder"
 
 [dependencies]
 anyhow = "1.0"
